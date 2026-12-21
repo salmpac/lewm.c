@@ -31,7 +31,7 @@ cuda: train_lewm_native train_lewm_native_fp16 train_lewm_cuda train_lewm_fp16 t
 train_lewm_native_fp16: src/train_lewm.cu
 	$(NVCC) $(NVFLAGS) -DFP16 $< -o $@
 
-train_lewm_hopper: src/train_lewm.cu
+train_lewm_hopper: src/train_lewm.cu src/split_k_experiment.h
 	$(NVCC) $(filter-out -arch=%,$(NVFLAGS)) -gencode arch=compute_90a,code=sm_90a -DFP16 -DHOPPER $< -o $@
 
 train_lewm_native: src/train_lewm.cu

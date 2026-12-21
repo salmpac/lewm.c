@@ -17,6 +17,12 @@
 #include <string.h>
 #include <time.h>
 
+#if defined(FP16) && !defined(USE_CUBLAS) && defined(HOPPER)
+#define LEWM_SPLIT_K_EXPERIMENT "hopper"
+#include "split_k_experiment.h"
+static SplitKExperiment split_k;
+#endif
+
 #include <cuda_runtime.h>
 #define BOTH __host__ __device__
 #ifdef FP16
@@ -928,6 +934,9 @@ static bool dense_mm(int r,int d,int k,const real *a,const real *b,V *c,int add,
         int nx=d/192, ny=(r+63)/64;
         // Roughly two blocks per SM on H100, keeping FP32 atomics bounded.
         int parts=TA?max(1,min(264/(nx*ny),k/256)):1;
+#ifdef LEWM_SPLIT_K_EXPERIMENT
+        if constexpr (TA) parts=split_k.select(parts,k,64);
+#endif
         if (parts>1) GPU(cudaMemsetAsync(c,0,(size_t)r*d*sizeof(float),stream));
         hopper_mm<TA,TB><<<dim3(nx,ny,parts),128,HSMEM,stream>>>(
             matrix_map(a,TA?k:r,sa),matrix_map(b,TB?d:k,sb),c,r,d,k,bias);
@@ -1841,6 +1850,9 @@ static void help(void) {
          "      [--eval] [--trace FILE] [--plan] [--side N --patch N --width N --heads N --depth N]\n"
          "Defaults: lewm, batch 4, steps 10, lr 5e-5, dropout 0.1, seed 3072.\n"
          "--warmup excludes initial updates from timing. --stop preserves the full LR schedule.");
+#ifdef LEWM_SPLIT_K_EXPERIMENT
+    puts("      [--split-k auto|1..64] (eligible " LEWM_SPLIT_K_EXPERIMENT " weight gradients)");
+#endif
 }
 int main(int argc, char **argv) {
     int batch=4, steps=10, stop=0, warmup=0, log_interval=10, val=1, eval=0, plan=0;
@@ -1868,6 +1880,12 @@ int main(int argc, char **argv) {
                    s=clean; s.published=!strcmp(v,"lewm"); }
         }
         else if (!strcmp(flag,"--batch")) batch=number(v,1,4096);
+#ifdef LEWM_SPLIT_K_EXPERIMENT
+        else if (!strcmp(flag,"--split-k")) {
+            split_k.report=true;
+            split_k.requested=!strcmp(v,"auto")?0:number(v,1,64);
+        }
+#endif
         else if (!strcmp(flag,"--steps")) steps=number(v,1,1000000000);
         else if (!strcmp(flag,"--stop")) stop=number(v,1,1000000000);
         else if (!strcmp(flag,"--warmup")) warmup=number(v,0,1000000000);
@@ -1922,6 +1940,13 @@ int main(int argc, char **argv) {
            "tokens=%d depth=%d width=%d seed=%u weights_grad_adam_GB=%.4f activation_GB=%.4f\n",
            backend,sizeof(real),m->weights,batch,s.side,s.patch,n,s.depth,s.d,seed,
            16e-9*m->weights,1e-9*sizeof(real)*(m->activations+m->gradients+m->scratch));
+#ifdef LEWM_SPLIT_K_EXPERIMENT
+    if (split_k.report) {
+        printf("split_k_kernel=%s split_k_request=",LEWM_SPLIT_K_EXPERIMENT);
+        if (split_k.requested) printf("%d\n",split_k.requested);
+        else puts("auto");
+    }
+#endif
     if (plan) { free(m); return 0; }
     size_t free_mem, total_mem;
     GPU(cudaMemGetInfo(&free_mem,&total_mem));
@@ -2002,6 +2027,11 @@ int main(int argc, char **argv) {
         if (dump && (last || (eval && !step))) trace(m,dump,train);
     }
     if (val) printf("validation_batches=%d val_mse=%.9g\n",val,validation/val);
+#ifdef LEWM_SPLIT_K_EXPERIMENT
+    if (split_k.report)
+        printf("split_k_dispatches=%llu split_k_min=%d split_k_max=%d\n",
+               split_k.dispatches,split_k.smallest,split_k.largest);
+#endif
     if (save) checkpoint(m,save,run,train_end,1,0);
     if (out) checkpoint(m,out,run,train_end,1,1);
     free(rgb); free(actions); munmap((void *)data.map,data.bytes); cleanup(m); free(m);
