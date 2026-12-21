@@ -28,7 +28,7 @@ train_lewm_omp: src/train_lewm.c
 
 cuda: train_lewm_native train_lewm_native_fp16 train_lewm_cuda train_lewm_fp16 train_lewm_tf32
 
-train_lewm_native_fp16: src/train_lewm.cu
+train_lewm_native_fp16: src/train_lewm.cu src/split_k_experiment.h
 	$(NVCC) $(NVFLAGS) -DFP16 $< -o $@
 
 train_lewm_hopper: src/train_lewm.cu
